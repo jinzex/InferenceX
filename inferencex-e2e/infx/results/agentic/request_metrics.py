@@ -329,25 +329,41 @@ def compute_request_metrics(
     return flat, nested
 
 
-def _trace_output_lengths(traces: Iterable[dict[str, Any]]) -> dict[str, list[int]]:
-    """Index trace turns in input order; the last nonempty duplicate wins."""
-    out: dict[str, list[int]] = {}
+def _trace_requests(traces: Iterable[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """Index trace requests in source order; the last duplicate with a sendable turn wins."""
+    out: dict[str, list[dict[str, Any]]] = {}
     for blob in traces:
         trace_id = blob.get("id")
-        if not trace_id:
-            continue
-        per_turn: list[int] = []
-        for req in blob.get("requests", []):
-            if req.get("type") not in ("n", "s"):
-                continue
-            output_length = req.get("output_length")
-            if output_length is None:
-                output_length = req.get("out")
-            per_turn.append(int(output_length or 0))
-        if per_turn:
-            out[str(trace_id)] = per_turn
+        requests = blob.get("requests", [])
+        if trace_id and any(req.get("type") in ("n", "s") for req in requests):
+            out[str(trace_id)] = requests
 
     return out
+
+
+def _declared_output_length(request: dict[str, Any]) -> int | None:
+    """Return the request's recorded output length, or None when it declares none."""
+    output_length = request.get("output_length")
+    if output_length is None:
+        output_length = request.get("out")
+    return None if output_length is None else int(output_length)
+
+
+def _source_output_length(
+    requests: list[dict[str, Any]], outer_idx: int, inner_idx: int | None
+) -> int | None:
+    """Return the output length at a record's source indices, or None when they do not resolve."""
+    if not 0 <= outer_idx < len(requests):
+        return None
+    request = requests[outer_idx]
+    if inner_idx is not None:
+        children = request.get("requests", [])
+        if not 0 <= inner_idx < len(children):
+            return None
+        request = children[inner_idx]
+    output_length = _declared_output_length(request)
+    # AIPerf sends a recorded zero-length output as one token.
+    return None if output_length is None else max(1, output_length)
 
 
 def replayed_trace_ids(records: list[dict[str, Any]]) -> set[str] | None:
@@ -361,21 +377,34 @@ def replayed_trace_ids(records: list[dict[str, Any]]) -> set[str] | None:
 def _expected_output_lengths(
     records: list[dict[str, Any]], traces: Iterable[dict[str, Any]]
 ) -> list[int]:
-    """Return the trace-declared output length for each record's conversation turn, skipping unmatched ones."""
-    metadata = _trace_output_lengths(traces)
-    if not metadata:
+    """Return the trace-declared output length for each record's source request, skipping unmatched ones."""
+    trace_requests = _trace_requests(traces)
+    if not trace_requests:
         return []
 
     expected: list[int] = []
     for record in records:
         record_metadata = record.get("metadata", {})
+        source_trace_id = record_metadata.get("source_trace_id")
+        outer_idx = record_metadata.get("source_outer_idx")
+        if source_trace_id is not None and outer_idx is not None:
+            # Replay turn indices restart after trajectory slicing and within subagent sessions.
+            output_length = _source_output_length(
+                trace_requests.get(str(source_trace_id), []),
+                outer_idx,
+                record_metadata.get("source_inner_idx"),
+            )
+            if output_length is not None:
+                expected.append(output_length)
+            continue
+
         conv_id = record_metadata.get("conversation_id")
         trace_id = conv_id.split("::", 1)[0] if conv_id else None
         turn_index = record_metadata.get("turn_index")
         if trace_id is None or turn_index is None:
             continue
-        turns = metadata.get(trace_id)
-        if not turns or not 0 <= turn_index < len(turns):
+        turns = [req for req in trace_requests.get(trace_id, []) if req.get("type") in ("n", "s")]
+        if not 0 <= turn_index < len(turns):
             continue
-        expected.append(turns[int(turn_index)])
+        expected.append(_declared_output_length(turns[int(turn_index)]) or 0)
     return expected

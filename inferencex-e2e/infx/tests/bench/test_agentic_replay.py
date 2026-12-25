@@ -96,6 +96,20 @@ def test_profile_length_decides_the_unsafe_override(overrides, duration, warmup,
     assert ("--unsafe-override" in argv) is unsafe
 
 
+def test_trajectory_start_ratios_follow_the_warmup_budget():
+    argv = _argv(
+        AIPERF_EXPERIMENTAL_FAST="1",
+        AIPERF_TRAJECTORY_START_MIN_RATIO="0.55",
+        AIPERF_TRAJECTORY_START_MAX_RATIO="0.75",
+    )
+
+    start = argv.index("--warmup-requests-per-lane")
+    assert argv[start : start + 6] == [
+        "--warmup-requests-per-lane", "1",
+        "--trajectory-start-min-ratio", "0.55", "--trajectory-start-max-ratio", "0.75",
+    ]  # fmt: skip
+
+
 @pytest.mark.parametrize(("conv_aware", "header_routing"), [("0", "false"), ("1", "true")])
 def test_dynamo_opt_outs_disable_conversation_aware_routing(conv_aware, header_routing):
     argv = _argv(
@@ -156,6 +170,18 @@ def test_replay_targets_the_srt_frontend_then_the_explicit_url(overrides, url):
         ({"AIPERF_SERVER_METRICS_URLS": "http://a/metrics,,http://b/metrics"}, "non-empty URLs"),
         ({"AIPERF_SERVER_METRICS_URLS": "http://a/metrics, http://b/metrics"}, "non-empty URLs"),
         ({"AIPERF_SERVER_METRICS_URLS": ","}, "non-empty URLs"),
+        ({"AIPERF_TRAJECTORY_START_MIN_RATIO": "0.55"}, "  - AIPERF_TRAJECTORY_START_MAX_RATIO"),
+        (
+            {
+                "AIPERF_TRAJECTORY_START_MIN_RATIO": "0.8",
+                "AIPERF_TRAJECTORY_START_MAX_RATIO": "0.75",
+            },
+            "must satisfy 0 <= min <= max <= 1, got '0.8' and '0.75'",
+        ),
+        (
+            {"AIPERF_TRAJECTORY_START_MIN_RATIO": "half", "AIPERF_TRAJECTORY_START_MAX_RATIO": "1"},
+            "must satisfy 0 <= min <= max <= 1, got 'half' and '1'",
+        ),
         (
             {"WEKA_LOADER_OVERRIDE": "no_such_loader"},
             "unknown WEKA_LOADER_OVERRIDE='no_such_loader'",

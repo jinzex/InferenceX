@@ -39,6 +39,8 @@ class ReplayConfig:
     concurrency: int
     duration: int
     warmup_requests_per_lane: str | None
+    trajectory_start_ratios: tuple[str, str] | None
+    """``(min, max)`` fractions of each trace where its warmup starts."""
     live_failed_request_threshold: str | None
     warmup_grace_period: str | None
     extra_inputs: tuple[str, ...]
@@ -78,6 +80,7 @@ class ReplayConfig:
             concurrency=inputs.parse_positive_int("CONC", values["CONC"]),
             duration=duration,
             warmup_requests_per_lane=warmup,
+            trajectory_start_ratios=trajectory_start_ratios(env),
             live_failed_request_threshold=inputs.optional(
                 "AIPERF_LIVE_FAILED_REQUEST_THRESHOLD", env
             ),
@@ -99,6 +102,24 @@ class ReplayConfig:
             apply_chat_template=env.get("AIPERF_APPLY_CHAT_TEMPLATE") == "true",
             benchmark_grace_period=inputs.optional("AIPERF_BENCHMARK_GRACE_PERIOD", env),
         )
+
+
+def trajectory_start_ratios(env: Mapping[str, str]) -> tuple[str, str] | None:
+    """``AIPERF_TRAJECTORY_START_{MIN,MAX}_RATIO``, set together with ``0 <= min <= max <= 1``."""
+    names = ("AIPERF_TRAJECTORY_START_MIN_RATIO", "AIPERF_TRAJECTORY_START_MAX_RATIO")
+    values = [inputs.optional(name, env) for name in names]
+    if values == [None, None]:
+        return None
+    low, high = inputs.require(*names, env=env).values()
+    try:
+        low_ratio, high_ratio = float(low), float(high)
+    except ValueError:
+        low_ratio = high_ratio = float("nan")
+    if not 0 <= low_ratio <= high_ratio <= 1:
+        raise inputs.InputError(
+            f"{names[0]} and {names[1]} must satisfy 0 <= min <= max <= 1, got {low!r} and {high!r}"
+        )
+    return low, high
 
 
 def server_url(env: Mapping[str, str]) -> str:
@@ -147,6 +168,9 @@ def replay_argv(cfg: ReplayConfig, cli: str | Path) -> list[str]:
         argv += ["--failed-request-threshold", cfg.live_failed_request_threshold]
     if cfg.warmup_requests_per_lane is not None:
         argv += ["--warmup-requests-per-lane", cfg.warmup_requests_per_lane]
+    if cfg.trajectory_start_ratios is not None:
+        argv += ["--trajectory-start-min-ratio", cfg.trajectory_start_ratios[0]]
+        argv += ["--trajectory-start-max-ratio", cfg.trajectory_start_ratios[1]]
     if cfg.warmup_grace_period is not None:
         argv += ["--warmup-grace-period", cfg.warmup_grace_period]
     if cfg.extra_inputs:

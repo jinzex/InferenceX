@@ -1485,3 +1485,41 @@ def test_expected_output_tokens_ignore_out_of_range_trace_turns(invalid_turn):
     _, metrics = compute_request_metrics(records, traces=traces)
     assert metrics["tokens"]["output_expected"]["mean"] == 20
     assert metrics["tokens"]["output_expected"]["std"] == 9
+
+
+SOURCE_TRACE = {
+    "id": "root",
+    "requests": [
+        {"type": "n", "out": 10},
+        {"type": "p", "requests": [{"type": "n", "out": 30}, {"type": "n", "out": 0}]},
+        {"type": "s", "output_length": 50},
+    ],
+}
+
+
+def _source_record(outer: int, inner: int | None) -> dict:
+    return {
+        "metadata": {
+            "conversation_id": "root::sa:child",
+            "turn_index": 0,
+            "source_trace_id": "root",
+            "source_outer_idx": outer,
+            "source_inner_idx": inner,
+        }
+    }
+
+
+def test_expected_output_tokens_follow_source_indices_of_sliced_and_child_turns():
+    records = [
+        _source_record(outer, inner) for outer, inner in [(2, None), (1, 0), (1, 1), (0, None)]
+    ]
+    _, metrics = compute_request_metrics(records, traces=[SOURCE_TRACE])
+    expected = metrics["tokens"]["output_expected"]
+    assert (expected["total"], expected["mean"]) == (91, 22.75)
+
+
+@pytest.mark.parametrize(("outer", "inner"), [(-1, None), (3, None), (1, -1), (1, 2), (1, None)])
+def test_expected_output_tokens_skip_unresolved_source_indices(outer, inner):
+    records = [_source_record(outer, inner), _source_record(0, None)]
+    _, metrics = compute_request_metrics(records, traces=[SOURCE_TRACE])
+    assert metrics["tokens"]["output_expected"]["total"] == 10
